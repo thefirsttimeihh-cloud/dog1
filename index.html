@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dog with Food App - Random Pause</title>
+  <style>
+    /* 画面全体の設定 */
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100vh;
+      background-color: #ffffff;
+      overflow: hidden;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    /* 右上のボタンエリア */
+    .button-group {
+      position: fixed;
+      top: 15px;
+      right: 15px;
+      z-index: 1000;
+      display: flex;
+      gap: 10px;
+    }
+
+    .btn {
+      background-color: rgba(0, 0, 0, 0.05);
+      border: 1px solid rgba(0, 0, 0, 0.1);
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 14px;
+      color: #555;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .btn:hover {
+      background-color: rgba(0, 0, 0, 0.15);
+      color: #000;
+    }
+
+    /* ご飯モード選択中のボタンデザイン */
+    .btn.active {
+      background-color: #ffca28;
+      color: #000;
+      border-color: #ffa000;
+      font-weight: bold;
+      box-shadow: 0 0 8px rgba(255, 193, 7, 0.6);
+    }
+
+    /* 犬のスタイル */
+    #dog {
+      position: absolute;
+      width: 120px;
+      height: auto;
+      pointer-events: none;
+      image-rendering: pixelated;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+    }
+
+    /* 歩行中のアニメーション */
+    .walking {
+      animation: walk-bounce 0.25s infinite ease-in-out;
+    }
+
+    @keyframes walk-bounce {
+      0%   { margin-top: 0px; }
+      50%  { margin-top: -10px; }
+      100% { margin-top: 0px; }
+    }
+
+    /* 食べる動作（パクパク揺れる） */
+    .eating {
+      animation: eat-bounce 0.12s infinite ease-in-out;
+    }
+
+    @keyframes eat-bounce {
+      0%   { margin-top: 0px; }
+      50%  { margin-top: -6px; }
+      100% { margin-top: 0px; }
+    }
+
+    /* ご飯のスタイル */
+    .food {
+      position: absolute;
+      font-size: 36px;
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      opacity: 1;
+      transition: opacity 1s ease, transform 0.8s ease;
+    }
+
+    /* ご飯が食べられて消える時のスタイル */
+    .food.eaten {
+      transform: translate(-50%, -50%) scale(0);
+      opacity: 0;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 右上のボタン群 -->
+  <div class="button-group">
+    <button id="food-btn" class="btn">🍖 ご飯を置く</button>
+    <button id="fullscreen-btn" class="btn">⛶ 全画面</button>
+  </div>
+
+  <!-- 犬 -->
+  <img id="dog" class="walking" src="1.png" alt="dog">
+
+  <script>
+    const dog = document.getElementById('dog');
+    const fsBtn = document.getElementById('fullscreen-btn');
+    const foodBtn = document.getElementById('food-btn');
+
+    // 位置・状態の変数
+    let currentX = window.innerWidth / 2;
+    let currentY = window.innerHeight / 2;
+    let targetX = currentX;
+    let targetY = currentY;
+
+    const speed = 2.5;
+    let isFoodMode = false;
+    let isEating = false;
+    let isPausing = false; // 立ち止まり（休憩）中フラグ
+    let pauseTimer = null; // 立ち止まりタイマー
+    let isFacingRight = false;
+    let foodList = [];
+
+    // 口の位置調整（中心からの距離）
+    const MOUTH_OFFSET_X = 35;
+    const MOUTH_OFFSET_Y = -25;
+
+    // 吐き出す確率 (10%)
+    const SPIT_PROBABILITY = 0.10;
+
+    dog.style.left = `${currentX}px`;
+    dog.style.top = `${currentY}px`;
+
+    // 1. 全画面ボタン
+    fsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().then(() => {
+          fsBtn.textContent = '✕ 解除';
+        }).catch(err => console.log(err));
+      } else {
+        if (document.exitFullscreen) {
+          document.exitFullscreen().then(() => {
+            fsBtn.textContent = '⛶ 全画面';
+          });
+        }
+      }
+    });
+
+    // 2. ご飯ボタンのON/OFF切り替え
+    foodBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      isFoodMode = !isFoodMode;
+      if (isFoodMode) {
+        foodBtn.classList.add('active');
+        foodBtn.textContent = '🍖 画面をクリックして設置';
+      } else {
+        foodBtn.classList.remove('active');
+        foodBtn.textContent = '🍖 ご飯を置く';
+      }
+    });
+
+    // ランダムな目的地をセット
+    function setRandomTarget() {
+      const padding = 100;
+      targetX = padding + Math.random() * (window.innerWidth - padding * 2);
+      targetY = padding + Math.random() * (window.innerHeight - padding * 2);
+    }
+
+    // 立ち止まり状態をキャンセルして動き出させる関数
+    function cancelPause() {
+      if (isPausing) {
+        clearTimeout(pauseTimer);
+        isPausing = false;
+        dog.classList.add('walking');
+      }
+    }
+
+    // 3. 画面クリック処理
+    document.addEventListener('click', (e) => {
+      // 音声再生
+      const audio = new Audio('1.mp3');
+      audio.currentTime = 0;
+      audio.play().catch(err => console.log(err));
+
+      // 5%の確率で 2.png に変化
+      if (Math.random() < 0.05) {
+        dog.src = '2.png';
+      } else {
+        dog.src = '1.png';
+      }
+
+      // 立ち止まり中なら起こす
+      cancelPause();
+
+      if (isFoodMode) {
+        createFood(e.clientX, e.clientY);
+      } else {
+        if (foodList.length === 0) {
+          targetX = e.clientX;
+          targetY = e.clientY;
+        }
+      }
+    });
+
+    // ご飯の作成（7秒タイマー付き）
+    function createFood(x, y) {
+      const food = document.createElement('div');
+      food.className = 'food';
+      food.textContent = '🍖';
+      food.style.left = `${x}px`;
+      food.style.top = `${y}px`;
+
+      document.body.appendChild(food);
+
+      const foodObj = {
+        x: x,
+        y: y,
+        element: food,
+        fadeTimer: null,
+        removeTimer: null
+      };
+
+      // 7秒経過したらフェードアウト開始
+      foodObj.fadeTimer = setTimeout(() => {
+        food.style.opacity = '0';
+
+        foodObj.removeTimer = setTimeout(() => {
+          removeFood(foodObj);
+        }, 1000);
+      }, 7000);
+
+      foodList.push(foodObj);
+
+      // ご飯が置かれたら即座に立ち止まりを解除して向かわせる
+      cancelPause();
+    }
+
+    // ご飯の削除処理
+    function removeFood(foodObj) {
+      clearTimeout(foodObj.fadeTimer);
+      clearTimeout(foodObj.removeTimer);
+
+      if (foodObj.element.parentNode) {
+        foodObj.element.remove();
+      }
+
+      const index = foodList.indexOf(foodObj);
+      if (index !== -1) {
+        foodList.splice(index, 1);
+      }
+
+      if (foodList.length === 0 && !isEating && !isPausing) {
+        setRandomTarget();
+      }
+    }
+
+    // 4. ご飯を食べる処理
+    function eatFood(foodObj) {
+      isEating = true;
+      dog.classList.remove('walking');
+      dog.classList.add('eating');
+
+      clearTimeout(foodObj.fadeTimer);
+      clearTimeout(foodObj.removeTimer);
+
+      foodObj.element.classList.add('eaten');
+
+      setTimeout(() => {
+        const mouthX = isFacingRight ? MOUTH_OFFSET_X : -MOUTH_OFFSET_X;
+        const mouthY = MOUTH_OFFSET_Y;
+        const currentMouthX = currentX + mouthX;
+        const currentMouthY = currentY + mouthY;
+
+        removeFood(foodObj);
+
+        dog.classList.remove('eating');
+        dog.classList.add('walking');
+        isEating = false;
+
+        // 低確率で飯を吐き出す
+        if (Math.random() < SPIT_PROBABILITY) {
+          const spitDistance = 60;
+          const spitX = currentMouthX + (isFacingRight ? spitDistance : -spitDistance);
+          const spitY = currentMouthY + 15;
+
+          const clampedX = Math.max(50, Math.min(window.innerWidth - 50, spitX));
+          const clampedY = Math.max(50, Math.min(window.innerHeight - 50, spitY));
+
+          createFood(clampedX, clampedY);
+        } else {
+          if (foodList.length === 0) {
+            setRandomTarget();
+          }
+        }
+      }, 1000);
+    }
+
+    // 5. メイン移動ループ
+    function update() {
+      // 食事中または立ち止まり休憩中は移動しない
+      if (isEating || isPausing) {
+        requestAnimationFrame(update);
+        return;
+      }
+
+      if (foodList.length > 0) {
+        const food = foodList[0];
+
+        if (food.x > currentX) {
+          isFacingRight = true;
+        } else if (food.x < currentX) {
+          isFacingRight = false;
+        }
+
+        const mouthX = isFacingRight ? MOUTH_OFFSET_X : -MOUTH_OFFSET_X;
+        const mouthY = MOUTH_OFFSET_Y;
+
+        targetX = food.x - mouthX;
+        targetY = food.y - mouthY;
+      }
+
+      const dx = targetX - currentX;
+      const dy = targetY - currentY;
+      const distance = Math.sqrt(dx * dx + dy * dy);
+
+      if (distance > speed) {
+        currentX += (dx / distance) * speed;
+        currentY += (dy / distance) * speed;
+
+        if (dx > 0) {
+          isFacingRight = true;
+          dog.style.transform = 'translate(-50%, -50%) scaleX(-1)';
+        } else if (dx < 0) {
+          isFacingRight = false;
+          dog.style.transform = 'translate(-50%, -50%) scaleX(1)';
+        }
+      } else {
+        // 到着時の処理
+        if (foodList.length > 0) {
+          eatFood(foodList[0]);
+        } else {
+          // 【新機能】50%の確率でその場に少し立ち止まる
+          if (Math.random() < 0.5) {
+            isPausing = true;
+            dog.classList.remove('walking'); // 歩行バウンスを停止
+
+            // 1秒〜3.5秒間 ランダムに立ち止まる
+            const pauseDuration = 1000 + Math.random() * 2500;
+            pauseTimer = setTimeout(() => {
+              isPausing = false;
+              dog.classList.add('walking'); // 歩行バウンスを再開
+              setRandomTarget();
+            }, pauseDuration);
+          } else {
+            // 立ち止まらずにすぐ次の目標へ
+            setRandomTarget();
+          }
+        }
+      }
+
+      dog.style.left = `${currentX}px`;
+      dog.style.top = `${currentY}px`;
+
+      requestAnimationFrame(update);
+    }
+
+    // 初期化
+    setRandomTarget();
+    requestAnimationFrame(update);
+  </script>
+</body>
+</html>
